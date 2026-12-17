@@ -18,7 +18,7 @@ def make_handler(db_path):
                   score={p['score']} status={r['status']}<br>
                   scraped: {html.escape(s['name']+' · '+s['city']+', '+s['state']) if s else '—'}<br>
                   crm: {html.escape(c['name']+' · '+c['city']+', '+c['state']+' · parent='+c.get('parent_company','')) if c else '—'}<br>
-                  evidence: {html.escape(json.dumps(p['evidence']))}
+                  <pre style="white-space:pre-wrap">{html.escape(json.dumps(p,indent=2))}</pre>
                   {'' if r['status']!='pending' else f'''<form method=post>
                     <input type=hidden name=key value="{html.escape(r['key'])}">
                     <button name=status value=approved>Approve</button>
@@ -32,7 +32,17 @@ def make_handler(db_path):
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0))
             form = parse_qs(self.rfile.read(n).decode())
-            store.decide(store.connect(db_path), form["key"][0], form["status"][0])
+            with store.connect(db_path) as db:
+                try:
+                    store.decide(db, form["key"][0], form["status"][0])
+                except (ValueError, KeyError):
+                    self.send_error(400, "Invalid decision")
+                    return
+                if form["status"][0]=="approved":
+                    from .crm_client import apply_approved
+                    result = apply_approved(db, dry_run=False)
+                    self._send("<pre>"+html.escape(json.dumps(result,indent=2))+"</pre><a href='/'>Back to review</a>")
+                    return
             self.send_response(303); self.send_header("Location","/"); self.end_headers()
         def _send(self, body):
             b = body.encode(); self.send_response(200)
