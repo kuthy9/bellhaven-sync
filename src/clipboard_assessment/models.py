@@ -41,8 +41,6 @@ def norm_phone(p: str) -> str:
     return d[1:] if len(d) == 11 and d.startswith("1") else d
 
 def address_key(addr: str) -> str:
-    # house number + first street token: robust to suffix/format drift
-    toks = norm_text(addr).split()
-    num = next((t for t in toks if t.isdigit()), "")
-    street = next((t for t in toks if not t.isdigit()), "")
-    return f"{num}:{street}" if num else ""
+    tokens = norm_text(addr).split()
+    aliases = {"street":"st","avenue":"ave","road":"rd","lane":"ln","drive":"dr","boulevard":"blvd","north":"n","south":"s","east":"e","west":"w"}
+    return " ".join(aliases.get(t,t) for t in tokens) if tokens and tokens[0].isdigit() else ""
