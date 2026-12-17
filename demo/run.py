@@ -56,18 +56,11 @@ def main():
                     + "</tr>"
                     for row in accounts.values()
                 )
-                self.send_html(f"""<meta charset=utf-8><style>body{{font:16px system-ui;margin:3em}}
-                    td,th{{padding:12px;text-align:left;border-bottom:1px solid #ddd}}</style>
-                    <h1>Sample accounts</h1><table><tr><th>ID</th><th>Name</th><th>Parent</th>
-                    <th>Phone</th><th>Open AR</th><th>Current account</th></tr>{rows}</table>""")
+                self.send_html(f"""<section class="accounts"><h1>Sample accounts</h1>
+                    <div class="scroll"><table><tr><th>ID</th><th>Name</th><th>Parent</th>
+                    <th>Phone</th><th>Open AR</th><th>Current account</th></tr>{rows}</table></div></section>""")
 
-            def send_html(self, body):
-                banner = """<nav style="background:#fff4d6;padding:12px;font:16px system-ui">
-                    Offline demo · Sample data only &nbsp; <a href="/">Review</a> ·
-                    <a href="/accounts">Sample accounts</a></nav>"""
-                super().send_html(
-                    body.replace("<meta charset=utf-8>", "<meta charset=utf-8>" + banner, 1)
-                )
+            demo = True
 
         print("Offline demo at http://127.0.0.1:8766")
         with HTTPServer(("127.0.0.1", 8766), DemoHandler) as server:
