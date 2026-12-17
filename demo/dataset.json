@@ -1,0 +1,108 @@
+{
+  "website": [
+    {
+      "slug": "maple",
+      "name": "Bellhaven Maple Grove",
+      "address": "10 Maple Street",
+      "city": "Fairview",
+      "state": "OH",
+      "zip": "44126",
+      "phone": "216-555-0100",
+      "care_offerings": [
+        "Assisted Living"
+      ]
+    },
+    {
+      "slug": "oak",
+      "name": "Bellhaven Oak Hill",
+      "address": "22 Oak Road",
+      "city": "Oxford",
+      "state": "OH",
+      "zip": "45056",
+      "phone": "216-555-0101",
+      "care_offerings": [
+        "Assisted Living"
+      ]
+    },
+    {
+      "slug": "cedar",
+      "name": "Bellhaven Cedar Lake",
+      "address": "40 Lake Drive",
+      "city": "Hudson",
+      "state": "OH",
+      "zip": "44236",
+      "phone": "216-555-0102",
+      "care_offerings": [
+        "Assisted Living"
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "account_id": "BH",
+      "name": "Bellhaven Senior Living",
+      "status": "Active"
+    },
+    {
+      "account_id": "OLD",
+      "name": "Pine County Care",
+      "status": "Active"
+    },
+    {
+      "account_id": "M1",
+      "name": "Bellhaven Maple Grove",
+      "billing_street": "10 Maple St",
+      "billing_city": "Fairview",
+      "billing_state": "OH",
+      "billing_zip": "44126",
+      "phone": "216-555-0199",
+      "care_type": "Assisted Living",
+      "status": "Active",
+      "parent_id": "BH",
+      "lifetime_revenue": 0,
+      "outstanding_ar": 0
+    },
+    {
+      "account_id": "O1",
+      "name": "Bellhaven Oak Hill",
+      "billing_street": "80 West St",
+      "billing_city": "Oxford",
+      "billing_state": "OH",
+      "billing_zip": "45056",
+      "phone": "216-555-0101",
+      "care_type": "Assisted Living",
+      "status": "Active",
+      "parent_id": "BH",
+      "lifetime_revenue": 0,
+      "outstanding_ar": 0
+    },
+    {
+      "account_id": "O2",
+      "name": "Bellhaven Oak Hill",
+      "billing_street": "90 East St",
+      "billing_city": "Oxford",
+      "billing_state": "OH",
+      "billing_zip": "45056",
+      "phone": "216-555-0101",
+      "care_type": "Assisted Living",
+      "status": "Active",
+      "parent_id": "BH",
+      "lifetime_revenue": 0,
+      "outstanding_ar": 0
+    },
+    {
+      "account_id": "C1",
+      "name": "Lake House",
+      "billing_street": "40 Lake Drive",
+      "billing_city": "Hudson",
+      "billing_state": "OH",
+      "billing_zip": "44236",
+      "phone": "216-555-0102",
+      "care_type": "Assisted Living",
+      "status": "Active",
+      "parent_id": "OLD",
+      "lifetime_revenue": 42000,
+      "outstanding_ar": 1800
+    }
+  ]
+}

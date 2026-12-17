@@ -9,6 +9,12 @@ This Python tool compares Bellhaven’s website with the CRM and shows proposed 
 - Possible duplicates and multiple matches at the same address
 - Ownership changes, including CHOW when an account has revenue history and unpaid receivables
 
+## Try the offline demo
+
+Run `PYTHONPATH=src python3 demo/run.py` and open [the demo](http://127.0.0.1:8766). No token is needed.
+
+Compare Maple Grove’s phone, investigate the conflicting Oak Hill addresses and review Cedar Lake’s ownership change. **Sample accounts** shows the results. Restarting restores the [fictional dataset](demo/dataset.json). This mode never contacts the CRM.
+
 ## Run locally
 
 Use Python 3.10+ and set `BELLHAVEN_API_TOKEN` in your shell. No extra packages are required.
