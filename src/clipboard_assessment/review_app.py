@@ -3,7 +3,8 @@
 import html
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from . import store
 
@@ -22,7 +23,7 @@ def change_table(proposal):
         old_value = before.get(field)
         if action.get("type") == "create" or old_value != new_value:
             rows.append(
-                f"<tr><th>{esc(field.replace('_', ' '))}</th>"
+                f"<tr><th>{esc(field.replace('_', ' ').capitalize())}</th>"
                 f"<td>{esc(old_value)}</td><td>{esc(new_value)}</td></tr>"
             )
     if not rows:
@@ -53,6 +54,81 @@ def candidate_options(proposal):
     return "".join(options)
 
 
+def queue(rows, selected):
+    links = []
+    detail = "<h1>Nothing to review</h1>"
+    pending = sum(row["status"] == "pending" for row in rows)
+    if rows and selected not in {row["key"] for row in rows}:
+        selected = rows[0]["key"]
+    for row in rows:
+        p = json.loads(row["data"])
+        site, crm = p.get("scraped") or {}, p.get("crm") or {}
+        name = esc(site.get("name") or crm.get("name"))
+        kind = {
+            "ambiguous": "Multiple matches",
+            "fix_needed": "Field update",
+            "crm_only": "Missing listing",
+        }.get(p["kind"], p["kind"].replace("_", " ").capitalize())
+        status = row["status"]
+        key = esc(row["key"])
+        active = selected == row["key"]
+        subtitle = kind if status == "pending" else status.capitalize()
+        links.append(f"""<a class="entry {status}" aria-current="{str(active).lower()}" href="/?item={key}#detail">
+            <i></i><span><b>{name}</b><small>{esc(subtitle)}</small></span><em>›</em></a>""")
+        if active:
+            detail = render_detail(p, name, kind, status, key, site, crm)
+    return f"""<main><aside><div class="title">Review queue <small>{pending} pending</small></div>
+        <div class="list">{"".join(links)}</div>
+        <div class="counts">{sum(r["status"] == "applied" for r in rows)} applied &nbsp; · &nbsp; {sum(r["status"] == "rejected" for r in rows)} rejected</div>
+        </aside><article id="detail">{detail}</article></main>"""
+
+
+def render_detail(p, name, kind, status, key, site, crm):
+    action = p.get("action") or {}
+    before = action.get("before", {})
+    choices = p.get("choices")
+    evidence = p["evidence"]
+    reason = evidence.get("reason") or f"Match score {p['score']:.2f}"
+    location = site or crm
+    source = site.get("source_url", "")
+    link = (
+        f'<a href="{esc(source)}" target="_blank" rel="noreferrer">Website ↗</a>'
+        if source.startswith("https://")
+        else ""
+    )
+    context = ""
+    if crm and not choices:
+        context = f"""<p>CRM &nbsp; {esc(crm.get("name"))} · {esc(crm.get("crm_id"))} · {esc(crm.get("address"))}, {esc(crm.get("city"))}</p>"""
+    if p.get("selected"):
+        context = f"<p>Selected account {esc(p['selected'])}</p>"
+    note = ""
+    if before and "parent_id" in action["fields"]:
+        note = f"""<div class="note"><b>Revenue ${float(before["lifetime_revenue"]):,.2f} &nbsp; · &nbsp; Open AR ${float(before["outstanding_ar"]):,.2f}</b></div>"""
+        if action["type"] == "chow":
+            note = note.replace(
+                "<b>",
+                "<strong>Change of ownership (CHOW)</strong><br>Create a new account and link it to the old one. Billing history stays with the original account.<p><b>",
+            ).replace("</b>", "</b></p>")
+    table = ""
+    if action:
+        table = f"""<table><tr><th>Field</th><th>Current CRM</th><th>Proposed</th></tr>{change_table(p)}</table>"""
+    buttons = ""
+    if status == "pending":
+        approve = (
+            "<button name=status value=approved>✓ &nbsp; Approve and apply</button>"
+            if action or choices
+            else ""
+        )
+        buttons = f"""<form method=post action="/">
+            <input type=hidden name=key value="{key}">
+            {candidate_options(p) if choices else ""}
+            <footer>{approve}<button class=reject formnovalidate name=status value=rejected>Reject</button></footer></form>"""
+    return f"""<div class="meta">{esc(kind)} &nbsp; / &nbsp; {esc(status)} <span>{esc(reason)}</span></div>
+        <h1>{name}</h1><p>{esc(location.get("address"))}, {esc(location.get("city"))} {esc(location.get("state"))} &nbsp; · &nbsp; {esc(location.get("phone"))} &nbsp; {link}</p>
+        {context}{note}{table}{buttons}
+        <details><summary>Technical details</summary><pre>{esc(json.dumps(p, indent=2))}</pre></details>"""
+
+
 def make_handler(db_path):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -65,75 +141,8 @@ def make_handler(db_path):
                     "ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created DESC"
                 ).fetchall()
 
-            cards = []
-            for row in rows:
-                proposal = json.loads(row["data"])
-                website = proposal.get("scraped") or {}
-                crm = proposal.get("crm") or {}
-                action = proposal.get("action")
-                name = website.get("name") or crm.get("name") or "Unknown account"
-                reason = proposal.get("evidence", {}).get("reason")
-                evidence = reason or f"Match score: {proposal.get('score', 0):.2f}"
-
-                choices = proposal.get("choices")
-                buttons = ""
-                context = (
-                    f"""<p>Website · {esc(website.get("address"))}, {esc(website.get("city"))} {esc(website.get("state"))} · {esc(website.get("phone"))}</p>"""
-                    if website
-                    else ""
-                )
-                if website.get("source_url", "").startswith("https://"):
-                    context += f'<a target="_blank" rel="noreferrer" href="{esc(website["source_url"])}">Check listing</a>'
-                if crm and not choices:
-                    context += f"<p>CRM · {esc(crm.get('name'))} · {esc(crm.get('crm_id'))} · {esc(crm.get('address'))}, {esc(crm.get('city'))}</p>"
-                if proposal.get("selected"):
-                    context += f"<p>Selected account {esc(proposal['selected'])}</p>"
-                if action and "parent_id" in action["fields"]:
-                    before = action.get("before", {})
-                    if before:
-                        context += f"<p>Revenue {esc(before.get('lifetime_revenue'))} · Open AR {esc(before.get('outstanding_ar'))}</p>"
-                table = (
-                    f"<table><tr><th>Field</th><th>Current CRM</th><th>Proposed</th></tr>{change_table(proposal)}</table>"
-                    if action
-                    else ""
-                )
-                if row["status"] == "pending":
-                    approve = (
-                        '<button class="approve" name="status" value="approved">Approve and apply</button>'
-                        if action or choices
-                        else ""
-                    )
-                    buttons = f"""<form method="post">
-                      <input type="hidden" name="key" value="{esc(row["key"])}">
-                      {candidate_options(proposal) if choices else ""}
-                      {approve}<button formnovalidate class="reject" name="status" value="rejected">Reject</button>
-                    </form>"""
-
-                chow_note = ""
-                if action and action.get("type") == "chow":
-                    chow_note = (
-                        "<p class=warning><b>CHOW:</b> create a new account and link the old one; "
-                        "do not move its financial history.</p>"
-                    )
-
-                cards.append(f"""<article>
-                  <p class=meta>{esc(row["status"])} · {esc(proposal["kind"].replace("_", " "))}</p>
-                  <h2>{esc(name)}</h2><p>{esc(evidence)}</p>{chow_note}
-                  {context}{table}{buttons}
-                  <details><summary>Raw proposal</summary><pre>{esc(json.dumps(proposal, indent=2))}</pre></details>
-                </article>""")
-
-            body = f"""<!doctype html><meta charset=utf-8>
-              <meta name=viewport content="width=device-width,initial-scale=1">
-              <title>Bellhaven review queue</title><style>
-              body{{max-width:960px;margin:40px auto;padding:0 18px;background:#f5f7f6;color:#17211f;font:15px/1.5 system-ui}}
-              article{{background:white;border:1px solid #d9e1de;border-radius:10px;padding:20px;margin:14px 0}}
-              h1,h2{{margin:0 0 8px}} .meta{{color:#66736f;text-transform:uppercase;font-size:12px}}
-              table{{width:100%;border-collapse:collapse;margin:16px 0}} th,td{{text-align:left;border-bottom:1px solid #ddd;padding:8px}}
-              button{{border:0;border-radius:6px;padding:9px 13px;margin-right:8px;font-weight:600}} .approve{{background:#176b52;color:white}}
-              .reject{{background:#f3e7e7;color:#8a3030}} .warning{{background:#fff4d6;padding:10px}} pre{{white-space:pre-wrap}}
-              </style><h1>Bellhaven review queue</h1><p>{sum(r["status"] == "pending" for r in rows)} pending · {sum(r["status"] == "applied" for r in rows)} applied · {sum(r["status"] == "rejected" for r in rows)} rejected</p>{"".join(cards) or "<p>Nothing to review.</p>"}"""
-            self.send_html(body)
+            selected = parse_qs(urlsplit(self.path).query).get("item", [""])[0]
+            self.send_html(queue(rows, selected))
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
@@ -147,11 +156,11 @@ def make_handler(db_path):
                         from .crm_client import apply_approved
 
                         result = apply_approved(db, dry_run=False, proposal_key=key)
-                        self.send_html(
-                            f"<meta charset=utf-8><pre>{esc(json.dumps(result, indent=2))}</pre>"
-                            "<a href='/'>Back to review</a>"
-                        )
-                        return
+                        if not result or result[0].get("result") != "applied":
+                            self.send_html(
+                                f"<article><h1>Update blocked</h1><pre>{esc(json.dumps(result, indent=2))}</pre><a href='/'>Back to review</a></article>"
+                            )
+                            return
             except (ValueError, KeyError, IndexError):
                 self.send_error(400, "Invalid decision")
                 return
@@ -160,8 +169,21 @@ def make_handler(db_path):
             self.send_header("Location", "/")
             self.end_headers()
 
+        demo = False
+
         def send_html(self, body):
-            payload = body.encode()
+            style = Path(__file__).with_name("review.css").read_text()
+            nav = (
+                '<a href="/accounts">Sample accounts</a><small>Offline demo</small>'
+                if self.demo
+                else "<small>Live CRM</small>"
+            )
+            payload = f"""<!doctype html><html lang=en><meta charset=utf-8>
+            <meta name=viewport content="width=device-width,initial-scale=1">
+            <title>Bellhaven · Review</title><style>{style}</style>
+            <header><nav><a class=brand href="/"><svg width="30" height="32" viewBox="0 0 30 32" fill="none" stroke="#b65635" stroke-width="2.5">
+            <path d="M2 29V16a13 13 0 0 1 26 0v13M7 29V16a8 8 0 0 1 16 0v13M12 29V16a3 3 0 0 1 6 0v13"/></svg>Bellhaven</a>
+            <a href="/">Review</a>{nav}</nav></header>{body}</html>""".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
