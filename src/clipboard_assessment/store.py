@@ -42,8 +42,16 @@ def add_proposals(db, proposals) -> int:
     db.commit(); return added
 
 def decide(db, key, status, actor="reviewer"):
-    assert status in ("approved","rejected")
-    db.execute("UPDATE proposals SET status=?,decided_by=?,decided_at=? WHERE key=? AND status='pending'",
+    if status not in ("approved","rejected"):
+        raise ValueError("Invalid decision")
+    row = db.execute("SELECT data,status FROM proposals WHERE key=?", (key,)).fetchone()
+    if not row or row["status"]!="pending":
+        raise ValueError("Proposal is not pending")
+    if status=="approved" and not json.loads(row["data"]).get("action"):
+        raise ValueError("Proposal has no executable action")
+    cur = db.execute("UPDATE proposals SET status=?,decided_by=?,decided_at=? WHERE key=? AND status='pending'",
                (status, actor, now(), key))
+    if cur.rowcount != 1:
+        raise ValueError("Proposal already decided")
     db.execute("INSERT INTO audit(ts,actor,action,detail) VALUES(?,?,?,?)",
                (now(), actor, status, key)); db.commit()
