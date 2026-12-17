@@ -79,17 +79,33 @@ def parse_detail(html: str, slug: str, url: str, parent="Bellhaven Senior Living
 def scrape(base: str, delay=0.5, fetch_fn=fetch, max_pages=20):
     """Idempotent by construction: returns {slug: Facility}; caller upserts
     by slug+content_hash, so re-runs with unchanged site produce no diff."""
-    seen_pages, slugs, url = set(), [], urljoin(base.rstrip("/")+"/", "communities")
-    for _ in range(max_pages):
-        if url in seen_pages: break
+    root = base.rstrip("/") + "/"
+    origin = urlparse(root).netloc
+    pending = [urljoin(root, "communities"), root]
+    seen_pages, slugs = set(), set()
+    while pending:
+        url = pending.pop(0)
+        if url in seen_pages:
+            continue
+        if len(seen_pages) >= max_pages:
+            raise ValueError("Directory pagination limit exceeded")
         seen_pages.add(url)
-        found, nxt = directory_slugs(fetch_fn(url), url)
-        slugs += [s for s in found if s not in slugs]
-        if not nxt: break
-        url = nxt; time.sleep(delay)
+        _, links = page_text(fetch_fn(url))
+        for href in links:
+            target = urljoin(url, href)
+            parsed = urlparse(target)
+            if parsed.netloc != origin:
+                continue
+            m = DETAIL_RE.search(parsed.path)
+            if m:
+                slugs.add(m.group(1))
+            elif parsed.path.startswith("/communities") and re.search(r"page=\d+|/page/\d+", target):
+                if target not in seen_pages:
+                    pending.append(target)
+        time.sleep(delay)
     out = {}
-    for slug in slugs:
-        u = urljoin(base.rstrip("/")+"/", f"communities/{slug}")
-        out[slug] = parse_detail(fetch_fn(u), slug, u)
+    for slug in sorted(slugs):
+        url = urljoin(root, "communities/" + slug)
+        out[slug] = parse_detail(fetch_fn(url), slug, url)
         time.sleep(delay)
     return out
