@@ -2,3 +2,8 @@
 data/*.db
 __pycache__/
 *.pyc
+.ruff_cache/
+data/*.json
+data/*.lock
+data/*.log
+data/*.db-*

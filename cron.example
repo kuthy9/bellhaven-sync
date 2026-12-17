@@ -1,3 +1,3 @@
-# Daily scrape+match; lockfile prevents overlap; deterministic proposal
-# keys + upserts make re-runs no-ops. Apply stays manual/dry-run.
-# 15 6 * * *  cd ~/workspace/clipboard-assessment && flock -n /tmp/clipboard.lock sh -c 'PYTHONPATH=src python3 -m clipboard_assessment scrape --base https://analyst-assessment-production.up.railway.app && PYTHONPATH=src python3 -m clipboard_assessment match --crm data/crm.json' >> data/cron.log 2>&1
+# Create data/ and a private .env containing BELLHAVEN_API_TOKEN first.
+# Replace the absolute path with your checkout.
+15 6 * * * cd /absolute/path/bellhaven-sync && flock -n data/daily.lock sh -c 'set -a; . ./.env; set +a; PYTHONPATH=src python3 -m clipboard_assessment daily' >> data/cron.log 2>&1
