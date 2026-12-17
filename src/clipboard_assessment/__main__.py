@@ -13,7 +13,20 @@ def main(argv=None):
     r.add_argument("--db", default="data/state.db")
     a = sub.add_parser("apply"); a.add_argument("--db", default="data/state.db")
     a.add_argument("--apply", action="store_true", help="actually write (default dry-run)")
+    d = sub.add_parser("daily")
+    d.add_argument("--base", default="https://analyst-assessment-production.up.railway.app")
+    d.add_argument("--db", default="data/state.db")
     args = ap.parse_args(argv)
+    if args.cmd == "daily":
+        from .planner import plan
+        facilities = list(scraper.scrape(args.base).values())
+        if len(facilities)<35 or any(not all((f.name,f.address,f.city,f.state,f.zip,f.care_offerings)) for f in facilities):
+            raise ValueError("Incomplete website snapshot; no proposals generated")
+        with store.connect(args.db) as db:
+            proposals = plan(facilities, crm_client.all_accounts())
+            store.upsert_facilities(db, facilities)
+            print(json.dumps({"scraped":len(facilities),"new_in_review_queue":store.add_proposals(db,proposals)}))
+        return
 
     if args.cmd == "scrape":
         facs = scraper.scrape(args.base)
