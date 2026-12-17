@@ -35,13 +35,16 @@ def plan(facilities, accounts):
         exact = [a for _,a in plausible if address_key(s.address) and address_key(s.address)==address_key(a.get("billing_street") or "")
                  and norm_text(s.city)==norm_text(a.get("billing_city") or "") and s.state==a.get("billing_state")]
         fields = {"name":s.name,"billing_street":s.address,"billing_city":s.city,
-                  "billing_state":s.state,"billing_zip":s.zip,"phone":s.phone,"parent_id":parent,"status":"Active"}
+                  "billing_state":s.state,"billing_zip":s.zip,"phone":s.phone,"care_type":", ".join(s.care_offerings),"parent_id":parent,"status":"Active"}
         if not plausible:
+            if any(address_key(s.address) == address_key(x.get("billing_street") or "") and norm_text(s.city)==norm_text(x.get("billing_city") or "") for x in accounts if x.get("status")=="Inactive"):
+                emit("ambiguous",s,None,None,{"reason":"Inactive account at same address; investigate before creating"})
+                continue
             emit("new_facility",s,None,{"type":"create","fields":fields},{"score":0,"reason":"No plausible active account"})
             continue
         best, a = plausible[0]
         if len(exact)>1:
-            preferred = [x for x in exact if x.get("parent_id")==parent and norm_phone(x.get("phone"))==norm_phone(s.phone)]
+            preferred = [x for x in exact if x.get("parent_id")==parent and norm_phone(s.phone) and norm_phone(x.get("phone"))==norm_phone(s.phone)]
             if len(preferred)==1:
                 a=preferred[0]
             else:
