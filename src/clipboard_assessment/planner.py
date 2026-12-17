@@ -1,80 +1,282 @@
-"""Build explicit reviewable actions from current website and CRM records."""
+"""Build review proposals from the website and CRM snapshots."""
+
 import hashlib
 import json
-from .models import Facility, address_key, norm_text, norm_phone
-from .matching import score
+
 from .crm_client import requires_chow
+from .matching import score
+from .models import Facility, address_key, norm_phone, norm_text
+
+
+def care_type_for(offerings):
+    if "Short-Term Rehabilitation & Nursing" in offerings:
+        return "Skilled Nursing"
+    if "Assisted Living" in offerings:
+        return "Assisted Living"
+    if "Memory Support" in offerings:
+        return "Memory Care"
+    return ""
+
+
+def fields_that_changed(account, desired):
+    """Skip differences that are only formatting."""
+    changed = {}
+    for field, value in desired.items():
+        if not value:
+            continue
+        current = account.get(field)
+        if field == "billing_street":
+            same = address_key(current or "") == address_key(value)
+        elif field == "billing_city":
+            same = norm_text(current or "") == norm_text(value)
+        elif field == "phone":
+            same = norm_phone(current or "") == norm_phone(value)
+        elif field == "care_type":
+            same = norm_text(current or "") == norm_text(value)
+        else:
+            same = current == value
+        if not same:
+            changed[field] = value
+    return changed
+
 
 def plan(facilities, accounts):
-    parents = [a for a in accounts if a["name"] == "Bellhaven Senior Living"]
+    parents = [
+        account
+        for account in accounts
+        if norm_text(account.get("name", ""))
+        in ("bellhaven senior living", "bellhaven senior living parent account")
+        and not account.get("parent_id")
+        and account.get("status") != "Inactive"
+    ]
     if len(parents) != 1:
         raise ValueError("Expected exactly one Bellhaven parent")
-    parent = parents[0]["account_id"]
-    candidates = [a for a in accounts if a["account_id"] != parent
-                  and not a.get("duplicate_of_account") and not a.get("chow_current_account")
-                  and a.get("status") != "Inactive"]
-    def facility(a):
-        return Facility(slug="", name=a["name"], address=a.get("billing_street") or "",
-            city=a.get("billing_city") or "", state=a.get("billing_state") or "",
-            zip=a.get("billing_zip") or "", phone=a.get("phone") or "",
-            crm_id=a["account_id"])
+    parent_id = parents[0]["account_id"]
+
+    candidates = [
+        account
+        for account in accounts
+        if account["account_id"] != parent_id
+        and not account.get("duplicate_of_account")
+        and not account.get("chow_current_account")
+        and account.get("status") != "Inactive"
+    ]
+
+    def as_facility(account):
+        return Facility(
+            slug="",
+            name=account["name"],
+            address=account.get("billing_street") or "",
+            city=account.get("billing_city") or "",
+            state=account.get("billing_state") or "",
+            zip=account.get("billing_zip") or "",
+            phone=account.get("phone") or "",
+            crm_id=account["account_id"],
+        )
+
     proposals, used, protected = [], set(), set()
-    def emit(kind, s, a, action, evidence):
-        p = {"kind":kind, "score":evidence.get("score",0), "evidence":evidence,
-             "scraped":s.to_dict() if s else None, "crm":facility(a).to_dict() if a else None,
-             "action":action}
-        p["key"] = hashlib.sha256(json.dumps(p,sort_keys=True).encode()).hexdigest()
-        proposals.append(p)
-    def change(a, fields, kind="patch"):
-        before = {k:a.get(k) for k in set(fields)|{"parent_id","lifetime_revenue","outstanding_ar","chow_current_account"}}
-        return {"type":kind,"account_id":a["account_id"],"before":before,"fields":fields}
-    for s in facilities:
-        ranked = sorted([(score(s,facility(a))[0],a) for a in candidates],key=lambda x:-x[0])
-        plausible = [(v,a) for v,a in ranked if v>=0.70]
-        protected.update(a["account_id"] for _,a in plausible)
-        exact = [a for _,a in plausible if address_key(s.address) and address_key(s.address)==address_key(a.get("billing_street") or "")
-                 and norm_text(s.city)==norm_text(a.get("billing_city") or "") and s.state==a.get("billing_state")]
-        fields = {"name":s.name,"billing_street":s.address,"billing_city":s.city,
-                  "billing_state":s.state,"billing_zip":s.zip,"phone":s.phone,"care_type":", ".join(s.care_offerings),"parent_id":parent,"status":"Active"}
+
+    def emit(kind, website, account, action, evidence):
+        proposal = {
+            "kind": kind,
+            "score": evidence.get("score", 0),
+            "evidence": evidence,
+            "scraped": website.to_dict() if website else None,
+            "crm": as_facility(account).to_dict() if account else None,
+            "action": action,
+        }
+        identity = {
+            "kind": kind,
+            "website_slug": website.slug if website else None,
+            "account_id": account["account_id"] if account else None,
+            "action": action,
+        }
+        if evidence.get("candidates"):
+            choices = {
+                item["account_id"]: action_for(item, desired)
+                for item in evidence["candidates"]
+                if item["account_id"] not in used
+            }
+            proposal["choices"] = choices
+            identity["choices"] = choices
+            identity["account_id"] = None
+        if action is None:
+            identity["reason"] = evidence.get("reason")
+            identity["candidate_ids"] = sorted(
+                item["account_id"] for item in evidence.get("candidates", [])
+            )
+        proposal["key"] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        proposals.append(proposal)
+
+    def change(account, fields, action_type="patch"):
+        checked = set(fields) | {
+            "billing_street",
+            "billing_city",
+            "billing_state",
+            "status",
+            "duplicate_of_account",
+            "parent_id",
+            "lifetime_revenue",
+            "outstanding_ar",
+            "chow_current_account",
+        }
+        return {
+            "type": action_type,
+            "account_id": account["account_id"],
+            "before": {field: account.get(field) for field in checked},
+            "fields": fields,
+        }
+
+    def action_for(account, desired):
+        changes = fields_that_changed(account, desired)
+        if "parent_id" in changes and requires_chow(account):
+            return change(account, desired, "chow")
+        return change(account, changes)
+
+    for website in facilities:
+        ranked = sorted(
+            ((score(website, as_facility(account))[0], account) for account in candidates),
+            key=lambda item: -item[0],
+        )
+        plausible = [(value, account) for value, account in ranked if value >= 0.70]
+        protected.update(account["account_id"] for _, account in plausible)
+        exact = [
+            account
+            for _, account in plausible
+            if address_key(website.address)
+            and address_key(website.address) == address_key(account.get("billing_street") or "")
+            and norm_text(website.city) == norm_text(account.get("billing_city") or "")
+            and website.state.upper() == (account.get("billing_state") or "").upper()
+        ]
+        desired = {
+            "name": website.name,
+            "billing_street": website.address,
+            "billing_city": website.city,
+            "billing_state": website.state,
+            "billing_zip": website.zip,
+            "phone": website.phone,
+            "care_type": care_type_for(website.care_offerings),
+            "parent_id": parent_id,
+            "status": "Active",
+        }
+
         if not plausible:
-            if any(address_key(s.address) == address_key(x.get("billing_street") or "") and norm_text(s.city)==norm_text(x.get("billing_city") or "") for x in accounts if x.get("status")=="Inactive"):
-                emit("ambiguous",s,None,None,{"reason":"Inactive account at same address; investigate before creating"})
-                continue
-            emit("new_facility",s,None,{"type":"create","fields":fields},{"score":0,"reason":"No plausible active account"})
-            continue
-        best, a = plausible[0]
-        if len(exact)>1:
-            preferred = [x for x in exact if x.get("parent_id")==parent and norm_phone(s.phone) and norm_phone(x.get("phone"))==norm_phone(s.phone)]
-            if len(preferred)==1:
-                a=preferred[0]
+            inactive_at_address = any(
+                address_key(website.address) == address_key(a.get("billing_street") or "")
+                and norm_text(website.city) == norm_text(a.get("billing_city") or "")
+                for a in accounts
+                if a.get("status") == "Inactive"
+            )
+            if inactive_at_address:
+                emit(
+                    "ambiguous",
+                    website,
+                    None,
+                    None,
+                    {"reason": "Inactive account at the same address"},
+                )
             else:
-                emit("ambiguous",s,a,None,{"score":best,"candidates":exact})
+                emit(
+                    "new_facility",
+                    website,
+                    None,
+                    {"type": "create", "fields": desired},
+                    {"reason": "No plausible active account"},
+                )
+            continue
+
+        best, account = plausible[0]
+        if len(exact) > 1:
+            preferred = [
+                item
+                for item in exact
+                if item.get("parent_id") == parent_id
+                and norm_phone(website.phone)
+                and norm_phone(item.get("phone")) == norm_phone(website.phone)
+            ]
+            if len(preferred) != 1:
+                emit("ambiguous", website, account, None, {"score": best, "candidates": exact})
                 continue
-        elif len(exact)==1:
-            a=exact[0]
-        elif best<0.92 or (len(plausible)>1 and best-plausible[1][0]<0.05):
-            emit("ambiguous",s,a,None,{"score":best,"candidates":[x for _,x in plausible]})
+            account = preferred[0]
+        elif len(exact) == 1:
+            account = exact[0]
+        elif best < 0.92 or (len(plausible) > 1 and best - plausible[1][0] < 0.05):
+            emit(
+                "ambiguous",
+                website,
+                account,
+                None,
+                {"score": best, "candidates": [item for _, item in plausible]},
+            )
             continue
-        if a["account_id"] in used:
-            emit("ambiguous",s,a,None,{"score":best,"reason":"Account already matched"})
+
+        if account["account_id"] in used:
+            emit(
+                "ambiguous",
+                website,
+                account,
+                None,
+                {"score": best, "reason": "Account already matched"},
+            )
             continue
-        used.add(a["account_id"])
-        diff={k:v for k,v in fields.items() if v and a.get(k)!=v}
-        if diff:
-            chow=a.get("parent_id")!=parent and requires_chow(a)
-            emit("ownership_change" if "parent_id" in diff else "fix_needed",s,a,
-                 change(a,fields if chow else diff,"chow" if chow else "patch"),
-                 {"score":best,"website":s.source_url,"crm":a})
+        used.add(account["account_id"])
+
+        action = action_for(account, desired)
+        if action["fields"]:
+            emit(
+                "ownership_change" if "parent_id" in action["fields"] else "fix_needed",
+                website,
+                account,
+                action,
+                {"score": best, "website": website.source_url, "crm": account},
+            )
+
         for duplicate in exact:
-            if duplicate["account_id"]==a["account_id"]:
+            if duplicate["account_id"] == account["account_id"]:
                 continue
             if float(duplicate["lifetime_revenue"]) or float(duplicate["outstanding_ar"]):
-                emit("ambiguous",s,duplicate,None,{"reason":"Same address with billing history; investigate ownership"})
+                emit(
+                    "ambiguous",
+                    website,
+                    duplicate,
+                    None,
+                    {"reason": "Same address with billing history"},
+                )
             else:
-                emit("duplicate",s,duplicate,change(duplicate,{"status":"Inactive","duplicate_of_account":a["account_id"],
-                    "note":"Duplicate candidate at the same address; surviving account matches website."}),{"score":1,"survivor":a})
-    for a in candidates:
-        if a.get("parent_id")==parent and a["account_id"] not in protected and a["account_id"] not in used and a.get("status")!="Needs Review":
-            emit("crm_only",None,a,change(a,{"status":"Needs Review","note":"Not found in current website directory; verify ownership or closure."}),
-                 {"reason":"Absent from current directory; closure not established"})
+                emit(
+                    "duplicate",
+                    website,
+                    duplicate,
+                    change(
+                        duplicate,
+                        {
+                            "status": "Inactive",
+                            "duplicate_of_account": account["account_id"],
+                            "note": "Duplicate at the same address; the surviving account matches the website.",
+                        },
+                    ),
+                    {"score": 1, "survivor": account},
+                )
+
+    for account in candidates:
+        if (
+            account.get("parent_id") == parent_id
+            and account["account_id"] not in protected
+            and account["account_id"] not in used
+            and account.get("status") != "Needs Review"
+        ):
+            emit(
+                "crm_only",
+                None,
+                account,
+                change(
+                    account,
+                    {
+                        "status": "Needs Review",
+                        "note": "Not found in the current website directory; verify ownership or closure.",
+                    },
+                ),
+                {"reason": "Absent from the current directory"},
+            )
+
     return proposals
